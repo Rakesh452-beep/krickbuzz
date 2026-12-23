@@ -1,4 +1,4 @@
-import express from "express";
+﻿import express from "express";
 import cors from "cors";
 import http from "http";
 import { env } from "./env.js";
@@ -15,6 +15,15 @@ import { askRouter } from "./routes/ask.js";
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: "1mb" }));
+
+app.get("/", (_req, res) => {
+  res.json({
+    name: "Krikbuzz Live API",
+    status: "ok",
+    ui: "http://localhost:3000",
+    health: "/api/health",
+  });
+});
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
@@ -50,11 +59,18 @@ async function main() {
     }
     startSimulator("demo", 3000);
   } catch (e) {
-    console.warn("DB not ready at startup; retrying in background", e);
+    console.warn("DB not ready at startup; API will start but DB-backed routes may fail until the database is available.", e);
   }
   server.listen(env.PORT, () => {
     console.log(`Krikbuzz server listening on port ${env.PORT}`);
   });
 }
+
+process.on("uncaughtException", (err) => {
+  console.error("[fatal] uncaughtException:", err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("[fatal] unhandledRejection:", err);
+});
 
 main();
