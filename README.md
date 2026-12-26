@@ -6,9 +6,19 @@
 
 [Project repository](https://github.com/Rakesh452-beep/krickbuzz)
 
+## Live deployment
+
+- **Frontend:** [https://krickbuzz-web.onrender.com](https://krickbuzz-web.onrender.com)
+- **Backend API:** [https://krickbuzz-fh7f.onrender.com](https://krickbuzz-fh7f.onrender.com)
+- **Backend health:** [https://krickbuzz-fh7f.onrender.com/api/health](https://krickbuzz-fh7f.onrender.com/api/health)
+
+The frontend and API run as separate Render services. Free-tier services may sleep after inactivity and need time to wake.
+
 ## Contents
 
+- [Live deployment](#live-deployment)
 - [Highlights](#highlights)
+- [Feature screenshots](#feature-screenshots)
 - [Architecture](#architecture)
 - [Match and event flow](#match-and-event-flow)
 - [Project structure](#project-structure)
@@ -26,12 +36,31 @@
 - Three shared matches (`demo`, `demo-2`, `demo-3`); only the active match advances.
 - Live score, innings, player and bowler figures, and a sequenced ball-by-ball feed.
 - WebSocket replay after reconnect, backed by persisted ball history.
+- Ball-by-ball commentary and innings recaps, with optional AI-generated text and template fallbacks.
 - Over-by-over run predictions, prediction locking, and a leaderboard.
 - Fan accounts, optional email OTP, moderated chat, and rate limits.
-- Ask AI answers based on recorded match facts, with deterministic fallbacks when no AI key is configured.
-- In-app wicket alerts and a Wickets-button badge; optional operating-system push alerts.
+- Ask AI answers based on recorded match facts, with voice questions and read-aloud responses.
+- In-app wicket alerts and a Wickets-button badge, plus optional operating-system push alerts.
 - PWA service worker and a local offline scorecard snapshot.
 - Optional Redis pub/sub for WebSocket fan-out across server instances.
+
+## Feature screenshots
+
+These screenshots show the deployed app's wicket alert experience and voice interaction controls.
+
+### Wicket notifications
+
+The match centre shows an in-app wicket alert and count; the second image shows the corresponding browser push notification on Android.
+
+![In-app wicket alert in the match centre](docs/proofs/wicket-alert-in-app.png)
+
+![Krikbuzz wicket push notification on Android](docs/proofs/wicket-push-notification.png)
+
+### Voice interaction
+
+Ask AI supports spoken questions and reading responses aloud. The screenshot shows the voice input and read-aloud controls.
+
+![Voice Ask AI and read-aloud controls](docs/proofs/voice-ask-read-aloud.png)
 
 ## Architecture
 
@@ -49,7 +78,7 @@ flowchart LR
 
     DB[(MongoDB)]
     AI[Optional AI providers]
-    SMTP[Optional SMTP]
+    Mail[Brevo HTTPS or optional SMTP]
     Push[Web Push · VAPID]
     Redis[(Optional Redis pub/sub)]
 
@@ -61,7 +90,7 @@ flowchart LR
     Simulator <--> DB
     Simulator --> WS
     API --> AI
-    API --> SMTP
+    API --> Mail
     API --> Push
     WS <-->|multi-instance fan-out| Redis
 ```
@@ -223,21 +252,21 @@ The root [`render.yaml`](./render.yaml) defines separate free-tier web services 
 
 Before deploying, have a MongoDB Atlas connection string and a verified email sender ready. Render Free blocks outbound SMTP ports `25`, `465`, and `587`, so configure `BREVO_API_KEY` and `MAIL_FROM` to send OTPs through Brevo's HTTPS API. The Blueprint prompts for these values, `MONGODB_URI`, and the VAPID settings; enter them in Render and keep them private. It generates `JWT_SECRET` and wires the client API and WebSocket origins to the API service URL.
 
-Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts. The Blueprint is configuration only: no Render services or public live URL have been created or verified yet.
+The current deployment links are listed above. Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts. The Blueprint is configuration for creating the two services; it does not replace the deployed services.
 
 ## Feature status
 
-Status snapshot: 2026-12-26. “Implemented” describes the repository, not a guarantee that a live deployment is available.
+Status snapshot: 2026-12-26. “Implemented” describes the repository; live availability can vary with the Render free tier.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Match centre, scorecards, simulator, and sequential match lifecycle | Implemented | Simulated/demo match data; not an official cricket feed. |
 | REST API and WebSocket updates/replay | Implemented | WebSocket connects directly to the API service. |
 | Fan signup/login, predictions, leaderboard, and chat | Implemented | Email OTP delivery requires a verified sender and a configured Brevo API key or SMTP provider. |
-| Ask AI, summaries, commentary, moderation, and voice | Implemented with optional providers | Deterministic or template fallbacks cover most features when keys are absent; Gemini is required for server-side voice transcription. |
+| Ask AI, summaries, commentary, moderation, and voice | Implemented with optional providers | Deterministic or template fallbacks cover most features when keys are absent; Gemini is required for server-side voice transcription. Browser speech input and read-aloud use browser capabilities. |
 | In-app wicket alerts and browser push | Implemented with setup requirements | Push needs HTTPS, permission, a device subscription, and stable VAPID keys. |
 | PWA and offline scorecard snapshot | Implemented | Offline snapshots may be stale until the client reconnects. |
-| Render deployment | Pending | Free-tier Blueprint is in [`render.yaml`](./render.yaml); deployment and incognito verification remain to be done. |
+| Render deployment | Live | Frontend and backend URLs are listed above; the backend health endpoint returned `{"status":"ok"}` when checked. |
 | Official live cricket data | Not integrated | Current matches are generated by the server-side demo simulator. |
 
 ## Test logins
