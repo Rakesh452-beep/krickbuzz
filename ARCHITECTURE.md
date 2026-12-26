@@ -14,7 +14,7 @@ flowchart LR
     Sim[Shared match simulator]
     DB[(MongoDB collections)]
     AI[Optional Gemini / Groq / OpenRouter]
-    SMTP[Optional SMTP]
+    Email[Brevo HTTPS API or optional SMTP]
     Push[Web Push via VAPID]
     Redis[(Optional Redis pub/sub)]
 
@@ -27,7 +27,7 @@ flowchart LR
     Sim --> WS
     API --> AI
     Sim --> AI
-    API --> SMTP
+    API --> Email
     API --> Push
     WS <-->|Optional event fan-out| Redis
 ```
@@ -41,7 +41,7 @@ In local development, Next.js listens on port `3000` and the API/WS server on po
 - **Simulator:** advances only the current shared match, persists each delivery, ends a completed chase/innings before progressing the series, and broadcasts the resulting event.
 - **WebSocket hub:** sends a current snapshot, replays deliveries after the client's last sequence, and then streams new ball/chat events.
 - **MongoDB:** stores shared match and user state. Unique indexes protect user email, per-match delivery sequence, prediction uniqueness, and push endpoint uniqueness.
-- **Optional integrations:** LLM providers, SMTP OTP delivery, Web Push, and Redis pub/sub.
+- **Optional integrations:** LLM providers, Brevo/SMTP OTP delivery, Web Push, and Redis pub/sub.
 
 ## Data model
 
@@ -74,6 +74,7 @@ Indexes are created at server startup. In particular, the unique ball and predic
 - **Direct WebSockets:** avoiding a WebSocket proxy keeps the Next.js app simple, but requires the client to know the API's HTTPS/WSS origin.
 - **Grounded AI with deterministic answers:** optional LLMs classify or phrase requests, while the server computes cricket statistics from stored balls. This reduces invented score facts and keeps basic Ask AI behavior available without a provider key.
 - **Provider privacy and cost:** configured providers receive the feature-specific input described in the README. Keys remain server-side; provider retention and billing are outside this app's control.
+- **Email delivery:** Brevo's HTTPS API works on Render Free. SMTP remains available on hosts that allow outbound SMTP; Render Free blocks ports `25`, `465`, and `587`.
 - **Free Render is a preview target:** free services may sleep and have ephemeral filesystems. The external MongoDB database and stable VAPID environment keys preserve durable state, but the in-memory simulator pauses while its service is asleep. Use an always-on server for continuously advancing matches.
 - **No official score feed:** the simulator is intentionally a demo. Production live cricket scores would require a licensed data provider and a separate ingestion/integrity design.
 

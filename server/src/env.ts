@@ -14,8 +14,8 @@ export const env = {
   ADMIN_EMAIL: process.env.ADMIN_EMAIL || "",
   ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || "",
   REDIS_URL: process.env.REDIS_URL || "",
-  // SMTP for email OTP delivery. When unset, OTPs are logged to the console
-  // and returned as devOtp so local signup works without an email provider.
+  // Brevo's HTTPS API or SMTP can deliver email OTPs.
+  BREVO_API_KEY: process.env.BREVO_API_KEY || "",
   SMTP_HOST: process.env.SMTP_HOST || "",
   SMTP_PORT: parseInt(process.env.SMTP_PORT || "587", 10),
   SMTP_SECURE: process.env.SMTP_SECURE === "true",

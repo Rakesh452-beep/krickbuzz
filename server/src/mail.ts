@@ -3,11 +3,11 @@ import { env } from "./env.js";
 
 export type OtpEmailResult = {
   delivered: boolean;
-  mode: "smtp";
+  mode: "brevo" | "smtp";
 };
 
-export function isSmtpConfigured(): boolean {
-  return Boolean(env.SMTP_HOST && env.MAIL_FROM);
+export function isEmailDeliveryConfigured(): boolean {
+  return Boolean(env.MAIL_FROM && (env.BREVO_API_KEY || env.SMTP_HOST));
 }
 
 export async function sendOtpEmail(opts: {
@@ -17,8 +17,8 @@ export async function sendOtpEmail(opts: {
   expiresMinutes: number;
 }): Promise<OtpEmailResult> {
   const { to, code, purpose, expiresMinutes } = opts;
-  if (!isSmtpConfigured()) {
-    throw new Error("SMTP is not configured on the server (set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and MAIL_FROM).");
+  if (!isEmailDeliveryConfigured()) {
+    throw new Error("Email delivery is not configured (set BREVO_API_KEY and MAIL_FROM, or configure SMTP).");
   }
 
   const subject = purpose === "signup"
@@ -38,6 +38,41 @@ export async function sendOtpEmail(opts: {
     </div>
   `;
 
+  if (env.BREVO_API_KEY) {
+    const sender = env.MAIL_FROM.trim().match(/^(.*?)\s*<([^<>]+)>$/);
+    const senderEmail = (sender?.[2] || env.MAIL_FROM).trim();
+    if (!senderEmail.includes("@")) {
+      throw new Error("MAIL_FROM must contain a valid sender email address.");
+    }
+
+    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: {
+        "api-key": env.BREVO_API_KEY,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        sender: {
+          email: senderEmail,
+          name: sender?.[1].trim() || "Krikbuzz Live",
+        },
+        to: [{ email: to }],
+        subject,
+        textContent: text,
+        htmlContent: html,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Brevo email API returned HTTP ${response.status}.`);
+    }
+
+    console.log(`[otp] ${purpose} email delivered via Brevo`);
+    return { delivered: true, mode: "brevo" };
+  }
+
   const transporter = nodemailer.createTransport({
     host: env.SMTP_HOST,
     port: env.SMTP_PORT,
@@ -47,6 +82,6 @@ export async function sendOtpEmail(opts: {
   });
 
   await transporter.sendMail({ from: env.MAIL_FROM, to, subject, text, html });
-  console.log(`[otp] ${purpose} code emailed to ${to}`);
+  console.log(`[otp] ${purpose} email delivered via SMTP`);
   return { delivered: true, mode: "smtp" };
 }

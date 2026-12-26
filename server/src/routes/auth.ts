@@ -1,7 +1,7 @@
 ﻿import { Router } from "express";
 import { store, isDuplicateKey } from "../db.js";
 import { hashPassword, verifyPassword, signToken } from "../auth.js";
-import { sendOtpEmail, isSmtpConfigured } from "../mail.js";
+import { sendOtpEmail, isEmailDeliveryConfigured } from "../mail.js";
 import { asyncRoute } from "../middleware.js";
 import { z } from "zod";
 import crypto from "crypto";
@@ -70,8 +70,9 @@ authRouter.post("/request-otp", async (req, res) => {
   const name = parsed.data.name?.trim();
 
   const allowDevOtp = process.env.ALLOW_DEV_OTP === "true";
-  if (!isSmtpConfigured() && !allowDevOtp) {
-    return res.status(503).json({ error: "Email delivery is not configured yet. Please contact the admin to enable SMTP for OTP emails." });
+  const emailDeliveryConfigured = isEmailDeliveryConfigured();
+  if (!emailDeliveryConfigured && !allowDevOtp) {
+    return res.status(503).json({ error: "Email delivery is not configured yet. Please contact the admin to enable OTP emails." });
   }
 
   try {
@@ -94,7 +95,7 @@ authRouter.post("/request-otp", async (req, res) => {
     await store.otps.invalidatePrevious(email, purpose);
     await store.otps.create({ email, code, purpose, name: name || null, expiresAt });
 
-    const mail = isSmtpConfigured()
+    const mail = emailDeliveryConfigured
       ? await sendOtpEmail({ to: email, code, purpose, expiresMinutes: 10 })
       : { delivered: false }; // only reachable in ALLOW_DEV_OTP test mode
 
@@ -104,12 +105,12 @@ authRouter.post("/request-otp", async (req, res) => {
       message: existing && purpose === "signup"
         ? "OTP sent to your email. This email is already registered — verifying will sign you in."
         : "OTP sent to your email. Check your inbox and enter the 6-digit code to continue.",
-      ...(allowDevOtp && !isSmtpConfigured() ? { devOtp: code } : {}),
+      ...(allowDevOtp && !emailDeliveryConfigured ? { devOtp: code } : {}),
       expiresInSeconds: 600,
     });
   } catch (e: any) {
     console.error("request-otp error", e);
-    return res.status(500).json({ error: "Could not send OTP. Check the SMTP settings or server database." });
+    return res.status(500).json({ error: "Could not send OTP. Check the email delivery settings or server database." });
   }
 });
 

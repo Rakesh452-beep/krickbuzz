@@ -125,6 +125,7 @@ krickbuzz/
 │   ├── tests/
 │   │   ├── ask.test.ts
 │   │   ├── contract.test.ts
+│   │   ├── mail.test.ts
 │   │   └── simulator.test.ts
 │   ├── .env.example
 │   └── package.json
@@ -198,7 +199,9 @@ For production, run `npm run build` and then `npm start` in each package. The cl
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Optional credentials used to provision an admin account. |
 | `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | Optional AI provider keys. Without them, grounded deterministic answers are used. |
 | `AI_MODEL`, `GEMINI_MODEL`, `GROQ_MODEL` | Optional model names for configured AI providers. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Optional email delivery for signup/login OTPs. |
+| `BREVO_API_KEY` | Optional Brevo transactional-email API key. Uses HTTPS and is the recommended option on Render Free. |
+| `MAIL_FROM` | Verified sender for OTP mail, for example `Krikbuzz Live <sender@example.com>`. Required with Brevo or SMTP. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | Optional SMTP fallback for hosts that permit outbound SMTP. |
 | `SMTP_REJECT_UNAUTHORIZED` | Keep TLS certificate verification enabled; set to `false` only for a deliberate local SMTP test. |
 | `ALLOW_DEV_OTP` | Test-only switch for returning OTPs without SMTP. Keep disabled outside isolated testing. |
 | `REDIS_URL` | Optional Redis connection for multi-instance WebSocket fan-out. |
@@ -218,7 +221,7 @@ Keep `.env` files and generated key files private; do not commit credentials. Fo
 
 The root [`render.yaml`](./render.yaml) defines separate free-tier web services for the Next.js client and the Node API/WebSocket server. Connect the GitHub repository to Render and create a Blueprint from this file.
 
-Before deploying, have a MongoDB Atlas connection string ready. Render's free services have ephemeral filesystems, so the server is configured not to start a local MongoDB fallback. The Blueprint prompts for `MONGODB_URI`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT`; enter production values in Render and keep them private. It generates `JWT_SECRET` and wires the client API and WebSocket origins to the API service URL.
+Before deploying, have a MongoDB Atlas connection string and a verified email sender ready. Render Free blocks outbound SMTP ports `25`, `465`, and `587`, so configure `BREVO_API_KEY` and `MAIL_FROM` to send OTPs through Brevo's HTTPS API. The Blueprint prompts for these values, `MONGODB_URI`, and the VAPID settings; enter them in Render and keep them private. It generates `JWT_SECRET` and wires the client API and WebSocket origins to the API service URL.
 
 Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts. The Blueprint is configuration only: no Render services or public live URL have been created or verified yet.
 
@@ -230,7 +233,7 @@ Status snapshot: 2026-12-26. “Implemented” describes the repository, not a g
 | --- | --- | --- |
 | Match centre, scorecards, simulator, and sequential match lifecycle | Implemented | Simulated/demo match data; not an official cricket feed. |
 | REST API and WebSocket updates/replay | Implemented | WebSocket connects directly to the API service. |
-| Fan signup/login, predictions, leaderboard, and chat | Implemented | Email OTP delivery requires SMTP configuration. |
+| Fan signup/login, predictions, leaderboard, and chat | Implemented | Email OTP delivery requires a verified sender and a configured Brevo API key or SMTP provider. |
 | Ask AI, summaries, commentary, moderation, and voice | Implemented with optional providers | Deterministic or template fallbacks cover most features when keys are absent; Gemini is required for server-side voice transcription. |
 | In-app wicket alerts and browser push | Implemented with setup requirements | Push needs HTTPS, permission, a device subscription, and stable VAPID keys. |
 | PWA and offline scorecard snapshot | Implemented | Offline snapshots may be stale until the client reconnects. |
@@ -298,7 +301,7 @@ Run the isolated unit tests without starting the API:
 
 ```powershell
 cd server
-node --import tsx --test tests/ask.test.ts tests/simulator.test.ts
+node --import tsx --test tests/ask.test.ts tests/mail.test.ts tests/simulator.test.ts
 ```
 
 The full contract suite (`npm test`) calls a running API, uses the `demo` match, exercises admin simulation, and mutates test data. Run it only against an isolated server/database; never point it at production or a shared deployment.
