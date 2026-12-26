@@ -205,6 +205,14 @@ For production, run `npm run build` and then `npm start` in each package. The cl
 
 Keep `.env` files and generated key files private; do not commit credentials. For mobile or production push notifications, serve the site and API over HTTPS and enable notifications separately on each device. `localhost` on a phone refers to the phone itself, not the development computer.
 
+## Deploy on Render
+
+The root [`render.yaml`](./render.yaml) defines separate free-tier web services for the Next.js client and the Node API/WebSocket server. Connect the GitHub repository to Render and create a Blueprint from this file.
+
+Before deploying, have a MongoDB Atlas connection string ready. Render's free services have ephemeral filesystems, so the server is configured not to start a local MongoDB fallback. The Blueprint prompts for `MONGODB_URI`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT`; enter production values in Render and keep them private. It generates `JWT_SECRET` and wires the client API and WebSocket origins to the API service URL.
+
+Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts.
+
 ## HTTP and WebSocket API
 
 | Endpoint | Description |
