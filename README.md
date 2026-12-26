@@ -15,6 +15,9 @@
 - [Technology](#technology)
 - [Run locally](#run-locally)
 - [Configuration](#configuration)
+- [Feature status](#feature-status)
+- [Test logins](#test-logins)
+- [AI usage log](#ai-usage-log)
 - [HTTP and WebSocket API](#http-and-websocket-api)
 - [Tests](#tests)
 
@@ -76,6 +79,8 @@ The browser loads the Next.js interface on port `3000`. REST requests use the `/
 
 MongoDB stores users, matches, balls, predictions, chat messages, OTPs, and push subscriptions. A unique `(matchId, seq)` index protects ball ordering. Optional Redis is used only for event fan-out between multiple WebSocket server instances.
 
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the detailed data model, event flow, and design trade-offs.
+
 ## Project structure
 
 ```text
@@ -123,6 +128,8 @@ krickbuzz/
 │   │   └── simulator.test.ts
 │   ├── .env.example
 │   └── package.json
+├── ARCHITECTURE.md
+├── render.yaml
 ├── .gitignore
 └── README.md
 ```
@@ -151,7 +158,7 @@ From the repository root, create the server environment file:
 Copy-Item server\.env.example server\.env
 ```
 
-Edit `server/.env` before starting. Set a private `JWT_SECRET`; configure `MONGODB_URI` if you use Atlas. The example enables a persistent local MongoDB fallback when the configured database is unavailable.
+The tracked [server/.env.example](./server/.env.example) is a placeholder-only template. Edit `server/.env` before starting. Set a private `JWT_SECRET`; configure `MONGODB_URI` if you use Atlas. The example enables a persistent local MongoDB fallback when the configured database is unavailable.
 
 Start the API in a terminal:
 
@@ -190,11 +197,13 @@ For production, run `npm run build` and then `npm start` in each package. The cl
 | `JWT_SECRET` | Secret used to sign login tokens. Set a long, unique value. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Optional credentials used to provision an admin account. |
 | `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | Optional AI provider keys. Without them, grounded deterministic answers are used. |
-| `AI_MODEL`, `GEMINI_MODEL` | Optional model names for configured AI providers. |
+| `AI_MODEL`, `GEMINI_MODEL`, `GROQ_MODEL` | Optional model names for configured AI providers. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Optional email delivery for signup/login OTPs. |
+| `SMTP_REJECT_UNAUTHORIZED` | Keep TLS certificate verification enabled; set to `false` only for a deliberate local SMTP test. |
 | `ALLOW_DEV_OTP` | Test-only switch for returning OTPs without SMTP. Keep disabled outside isolated testing. |
 | `REDIS_URL` | Optional Redis connection for multi-instance WebSocket fan-out. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Optional Web Push VAPID configuration. If omitted, keys are generated in `server/.data/vapid.json`. |
+| `GEMINI_VOICE_MODEL` | Optional Gemini model override for voice transcription. |
 
 ### Client: optional `client/.env.local`
 
@@ -211,12 +220,60 @@ The root [`render.yaml`](./render.yaml) defines separate free-tier web services 
 
 Before deploying, have a MongoDB Atlas connection string ready. Render's free services have ephemeral filesystems, so the server is configured not to start a local MongoDB fallback. The Blueprint prompts for `MONGODB_URI`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT`; enter production values in Render and keep them private. It generates `JWT_SECRET` and wires the client API and WebSocket origins to the API service URL.
 
-Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts.
+Free web services can spin down after inactivity and take about a minute to wake. While the API is asleep, its in-memory simulator pauses; use this tier for a preview, not dependable continuous live matches. Match data remains in MongoDB Atlas. Stable VAPID keys are required so push subscriptions continue working across restarts. The Blueprint is configuration only: no Render services or public live URL have been created or verified yet.
+
+## Feature status
+
+Status snapshot: 2026-12-26. “Implemented” describes the repository, not a guarantee that a live deployment is available.
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Match centre, scorecards, simulator, and sequential match lifecycle | Implemented | Simulated/demo match data; not an official cricket feed. |
+| REST API and WebSocket updates/replay | Implemented | WebSocket connects directly to the API service. |
+| Fan signup/login, predictions, leaderboard, and chat | Implemented | Email OTP delivery requires SMTP configuration. |
+| Ask AI, summaries, commentary, moderation, and voice | Implemented with optional providers | Deterministic or template fallbacks cover most features when keys are absent; Gemini is required for server-side voice transcription. |
+| In-app wicket alerts and browser push | Implemented with setup requirements | Push needs HTTPS, permission, a device subscription, and stable VAPID keys. |
+| PWA and offline scorecard snapshot | Implemented | Offline snapshots may be stale until the client reconnects. |
+| Render deployment | Pending | Free-tier Blueprint is in [`render.yaml`](./render.yaml); deployment and incognito verification remain to be done. |
+| Official live cricket data | Not integrated | Current matches are generated by the server-side demo simulator. |
+
+## Test logins
+
+There is no shared public demo account configured. Create a fan account through **Sign up** on a running instance. Do not configure a default admin account on a public deployment.
+
+The API contract tests use these deliberately public, local-only fixtures against an isolated test database:
+
+| Role | Email | Password | Use |
+| --- | --- | --- | --- |
+| Admin | `admin@krikbuzz.local` | `krikbuzz-admin-2026` | Contract tests that exercise the admin-only simulator endpoint. |
+| Fan | Generated per test | `secret123` | Disposable fan accounts created by the contract tests. |
+
+To make the local API provision the test admin, set matching `ADMIN_EMAIL` and `ADMIN_PASSWORD` values in `server/.env`. Keep the test server and database isolated, set `ALLOW_DEV_OTP=true` only for that test server, and never reuse these fixture credentials on Render or another public service. If you use different admin values, pass the same values to the test process.
+
+## AI usage log
+
+This project uses AI in two ways: optional runtime features and AI-assisted development. The application never sends provider keys to the browser.
+
+| Runtime feature | Provider input | When a provider is called | Fallback |
+| --- | --- | --- | --- |
+| Ask the match | The question is sent for intent selection; the server computes the answer from stored ball facts. | Gemini or Groq, when configured. | Local intent rules and deterministic answers/refusals. |
+| Voice question | Audio recording is sent to Gemini for transcription. | Only when a Gemini key is configured and server transcription is used. | Browser speech input; otherwise the endpoint reports transcription unavailable. |
+| Commentary and innings recap | Ball facts and/or a match summary derived from stored deliveries. | Optional Gemini, Groq, or OpenRouter configuration, depending on the feature. | Template commentary and a deterministic recap. |
+| Chat moderation | The submitted chat text is sent for optional moderation. | Only when a Gemini or Groq key is configured. | Local blocked-word checks. |
+
+The app does not persist Ask AI prompts or voice recordings as separate records. Chat messages are stored as part of the chat feature; third-party provider retention is governed by that provider's terms. Without provider keys, no external AI service is called for these optional paths. AI assistance was also used during development and documentation; changes were reviewed and the focused tests/builds were run.
+
+### Development activity
+
+| Tool | Use | Verification |
+| --- | --- | --- |
+| GitHub Copilot in VS Code | Assisted with implementation, debugging, tests, and documentation. | Changes were reviewed; focused tests and client/server builds were run. |
 
 ## HTTP and WebSocket API
 
 | Endpoint | Description |
 | --- | --- |
+| `GET /` | API service metadata and health-route reference. |
 | `GET /api/health` | API health check. |
 | `GET /api/matches` | The three shared series matches. |
 | `GET /api/matches/:id` | Match metadata and current score. |
@@ -237,9 +294,18 @@ Ball events include a monotonically increasing `seq` within each match. The clie
 
 ## Tests
 
+Run the isolated unit tests without starting the API:
+
+```powershell
+cd server
+node --import tsx --test tests/ask.test.ts tests/simulator.test.ts
+```
+
+The full contract suite (`npm test`) calls a running API, uses the `demo` match, exercises admin simulation, and mutates test data. Run it only against an isolated server/database; never point it at production or a shared deployment.
+
 ```powershell
 cd server
 npm test
 ```
 
-The suite includes simulator and Ask AI unit tests plus API contract tests for authentication, match feeds, WebSocket replay, predictions, chat, and grounded answers. Contract tests call `TEST_BASE` (default `http://localhost:4000`), use the `demo` match, and exercise admin simulation. Run them only against an isolated test database and server; do not point them at production data. Configure the test server's admin credentials and set `ALLOW_DEV_OTP=true` only for that isolated test run.
+Set `TEST_BASE` when the isolated API is not at `http://localhost:4000`. Configure matching test admin credentials on the API and test process, and set `ALLOW_DEV_OTP=true` only for the isolated test run. The contract tests cover authentication, match feeds, WebSocket replay, predictions, chat, and grounded answers.
