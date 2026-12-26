@@ -1,74 +1,237 @@
-# KRIKBUZZ LIVE
+# Krikbuzz Live
 
-A mobile-first real-time cricket match centre: sequenced ball-by-ball feed, WebSocket fan-out with reconnect replay, over predictions and leaderboard, rate-limited AI-moderated fan chat, grounded AI commentary and "Ask the Match".
+**A mobile-first cricket match centre for shared live scores, ball-by-ball updates, predictions, fan chat, and grounded AI answers.**
 
-## Design system
+> Krikbuzz currently runs a shared, server-side match simulator. It is a demo application, not a feed from an official cricket data provider.
 
-- **Palette:** `#000000` (black surfaces), `#FF4600` (single saturated accent), `#7E8187` (muted grey).
-- **Typography:** `KB volksans` single sans-serif family (with metric-compatible Clash Display / Barlow Condensed fallbacks when the licensed font file is not installed locally).
-- **Direction:** dark cinematic surfaces, oversized uppercase typography, sharp rectangular geometry, orange hover/active transitions — inspired by Kickbase.
+[Project repository](https://github.com/Rakesh452-beep/krickbuzz)
 
-## Stack
+## Contents
 
-- **Client:** Next.js 14 (React + TypeScript), PWA service worker for offline scorecard.
-- **Server:** Node.js + Express + TypeScript, native `ws` WebSocket hub, optional Redis pub/sub for multi-instance fan-out.
-- **Storage:** PostgreSQL + Prisma.
-- **AI:** Groq / OpenRouter / Gemini (optional key). Deterministic, fact-checked fallbacks when no key is configured.
+- [Highlights](#highlights)
+- [Architecture](#architecture)
+- [Match and event flow](#match-and-event-flow)
+- [Project structure](#project-structure)
+- [Technology](#technology)
+- [Run locally](#run-locally)
+- [Configuration](#configuration)
+- [HTTP and WebSocket API](#http-and-websocket-api)
+- [Tests](#tests)
 
-## Setup (local)
+## Highlights
 
-```bash
-# 1. Postgres
-createdb krikbuzz
-cp server/.env.example server/.env   # set DATABASE_URL, JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD
+- Three shared matches (`demo`, `demo-2`, `demo-3`); only the active match advances.
+- Live score, innings, player and bowler figures, and a sequenced ball-by-ball feed.
+- WebSocket replay after reconnect, backed by persisted ball history.
+- Over-by-over run predictions, prediction locking, and a leaderboard.
+- Fan accounts, optional email OTP, moderated chat, and rate limits.
+- Ask AI answers based on recorded match facts, with deterministic fallbacks when no AI key is configured.
+- In-app wicket alerts and a Wickets-button badge; optional operating-system push alerts.
+- PWA service worker and a local offline scorecard snapshot.
+- Optional Redis pub/sub for WebSocket fan-out across server instances.
 
-# 2. Server
-cd server
-npm install
-npx prisma migrate deploy
-npm run build
-npm start                            # http://localhost:4000, ws://localhost:4000/ws
+## Architecture
 
-# 3. Client
-cd ../client
-npm install
-npm run build
-npm start                            # http://localhost:3000
+```mermaid
+flowchart LR
+    Fan[Fan on desktop or mobile]
+    Browser[Next.js app and PWA]
+    State[MatchStateProvider]
+
+    subgraph Node["Node.js server · port 4000"]
+        API[Express REST API]
+        WS[WebSocket hub]
+        Simulator[Shared match simulator]
+    end
+
+    DB[(MongoDB)]
+    AI[Optional AI providers]
+    SMTP[Optional SMTP]
+    Push[Web Push · VAPID]
+    Redis[(Optional Redis pub/sub)]
+
+    Fan --> Browser
+    Browser --> State
+    State -->|REST · /api via Next.js rewrite| API
+    State <-->|WebSocket · /ws| WS
+    API <--> DB
+    Simulator <--> DB
+    Simulator --> WS
+    API --> AI
+    API --> SMTP
+    API --> Push
+    WS <-->|multi-instance fan-out| Redis
 ```
 
-Set `NEXT_PUBLIC_WS_ORIGIN` (e.g. `wss://api.yourdomain.com`) for the client in production, and `NEXT_PUBLIC_API_URL` to the API base URL.
+The browser loads the Next.js interface on port `3000`. REST requests use the `/api` path and are proxied to the Node server. WebSocket upgrades connect directly to the Node server on port `4000`; Next.js rewrites do not proxy WebSockets.
 
-## Required contract
+### Match and event flow
 
-| Endpoint | Notes |
+1. The server loads the three configured match records from MongoDB and resumes the existing live match.
+2. The simulator persists each delivery and broadcasts it to clients. The default interval is three seconds.
+3. On connection, the client requests a match snapshot and opens `/ws?matchId=...&since=...`. The server replays persisted deliveries after that sequence, then streams new events.
+4. The client deduplicates deliveries by sequence and rebuilds the scorecard from stored ball records.
+5. When a wicket arrives, the page shows an in-app alert and button badge. OS push additionally requires browser permission and a push subscription on that device.
+6. Match progression is sequential: a successful chase, ten wickets, or the over limit ends the match before the next match starts.
+
+MongoDB stores users, matches, balls, predictions, chat messages, OTPs, and push subscriptions. A unique `(matchId, seq)` index protects ball ordering. Optional Redis is used only for event fan-out between multiple WebSocket server instances.
+
+## Project structure
+
+```text
+krickbuzz/
+├── client/
+│   ├── public/
+│   │   ├── images/                 # App photography
+│   │   ├── icon.svg
+│   │   ├── manifest.json           # Installable PWA metadata
+│   │   └── sw.js                   # Offline shell and push notifications
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── login/page.tsx      # Sign-in and account flows
+│   │   │   ├── match-centre/page.tsx
+│   │   │   ├── globals.css
+│   │   │   ├── layout.tsx
+│   │   │   └── page.tsx            # Intro page
+│   │   ├── components/
+│   │   │   └── MatchStateProvider.tsx
+│   │   └── lib/
+│   │       ├── api.ts              # REST, session, and WebSocket helpers
+│   │       ├── ipl.ts              # Demo teams and presentation data
+│   │       ├── pwa.ts              # Service worker and push helpers
+│   │       └── types.ts
+│   ├── next.config.mjs
+│   ├── package.json
+│   └── tailwind.config.ts
+├── server/
+│   ├── src/
+│   │   ├── routes/                 # Auth, matches, predictions, chat, Ask AI, push
+│   │   ├── ai.ts                   # Moderation and grounded match answers
+│   │   ├── auth.ts                 # Password hashing and JWTs
+│   │   ├── db.ts                   # MongoDB connection, indexes, and data access
+│   │   ├── index.ts                # Express app and server startup
+│   │   ├── llm.ts                  # Optional AI providers and deterministic answers
+│   │   ├── mail.ts                 # Email OTP delivery
+│   │   ├── middleware.ts           # Authentication and role checks
+│   │   ├── push.ts                 # VAPID keys and Web Push delivery
+│   │   ├── simulator.ts            # Shared three-match lifecycle
+│   │   ├── utils.ts                # Score and prediction calculations
+│   │   └── ws.ts                   # Replay, heartbeat, and event fan-out
+│   ├── tests/
+│   │   ├── ask.test.ts
+│   │   ├── contract.test.ts
+│   │   └── simulator.test.ts
+│   ├── .env.example
+│   └── package.json
+├── .gitignore
+└── README.md
+```
+
+## Technology
+
+| Area | Technology |
 | --- | --- |
-| `GET /api/health` | `{ "status": "ok" }` |
-| `POST /api/auth/signup` | `{email,password,name}` → `{token,user}` (role `fan`) |
-| `POST /api/auth/login` | `{email,password}` → `{token,user}` |
-| `GET /api/matches` | list of matches including `demo` |
-| `GET /api/matches/:id/balls?since=<seq>` | `{ "balls": [...] }` ordered by `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | replay of `seq > since`, then live; every ball is `{ "type": "ball", "seq": <int>, ... }` |
-| `POST /api/matches/:id/predictions` | `{innings,over,bucket}` with bucket `0-5`, `6-10`, `11+`; Bearer auth |
-| `GET /api/matches/:id/leaderboard` | ranked fans by points |
-| `POST /api/matches/:id/chat` | `{text}`; 5 msgs / 10s, AI moderation → 422 on abuse |
-| `POST /api/matches/:id/ask` | `{question}` → `{ "answer": "..." }` |
-| `POST /api/matches/:id/simulate` | **admin only**; advances the ball simulator by one ball |
+| Web app | Next.js 14, React 18, TypeScript, Tailwind CSS |
+| API and live events | Node.js, Express, `ws` |
+| Database | MongoDB Node.js driver |
+| Authentication | JWT and bcrypt |
+| Notifications | Service workers, Web Push, VAPID |
+| AI | Optional Groq, OpenRouter, and Gemini; deterministic fact-based fallbacks |
+| Optional scaling | Redis pub/sub for WebSocket fan-out |
 
-The demo simulator generates a ball every 3 seconds for match `demo`, stores it with a monotonically increasing `seq`, updates the scoreboard, broadcasts it to all WebSocket clients, and loops forever by starting a new innings when an innings completes.
+## Run locally
+
+**Requirements:** Node.js 20 or newer and npm. MongoDB can run locally or be provided by MongoDB Atlas.
+
+### 1. Configure the server
+
+From the repository root, create the server environment file:
+
+```powershell
+Copy-Item server\.env.example server\.env
+```
+
+Edit `server/.env` before starting. Set a private `JWT_SECRET`; configure `MONGODB_URI` if you use Atlas. The example enables a persistent local MongoDB fallback when the configured database is unavailable.
+
+Start the API in a terminal:
+
+```powershell
+cd server
+npm install
+npm run dev
+```
+
+The API and WebSocket server use `http://localhost:4000` and `ws://localhost:4000/ws`.
+
+### 2. Start the web app
+
+In a second terminal:
+
+```powershell
+cd client
+npm install
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000).
+
+For production, run `npm run build` and then `npm start` in each package. The client uses `.next` for development and `.next-production` for production builds, so these can run without sharing a build cache.
+
+## Configuration
+
+### Server: `server/.env`
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | API and WebSocket port; defaults to `4000`. |
+| `MONGODB_URI` | MongoDB connection string; defaults to local `krikbuzz`. |
+| `MONGODB_AUTO_LOCAL` | Defaults to `true`; starts a persistent local MongoDB fallback if the configured database is unreachable. Set to `false` to disable the fallback and retry the configured database with backoff. |
+| `MONGODB_DATA_DIR` | Optional path for local MongoDB data; by default it is stored in `server/.data/mongo`. |
+| `JWT_SECRET` | Secret used to sign login tokens. Set a long, unique value. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Optional credentials used to provision an admin account. |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | Optional AI provider keys. Without them, grounded deterministic answers are used. |
+| `AI_MODEL`, `GEMINI_MODEL` | Optional model names for configured AI providers. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Optional email delivery for signup/login OTPs. |
+| `ALLOW_DEV_OTP` | Test-only switch for returning OTPs without SMTP. Keep disabled outside isolated testing. |
+| `REDIS_URL` | Optional Redis connection for multi-instance WebSocket fan-out. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Optional Web Push VAPID configuration. If omitted, keys are generated in `server/.data/vapid.json`. |
+
+### Client: optional `client/.env.local`
+
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | API origin used by the `/api` rewrite. Defaults to `http://localhost:4000`. |
+| `NEXT_PUBLIC_WS_ORIGIN` | WebSocket server origin, for example `wss://api.example.com`. For local development the client uses port `4000`. |
+
+Keep `.env` files and generated key files private; do not commit credentials. For mobile or production push notifications, serve the site and API over HTTPS and enable notifications separately on each device. `localhost` on a phone refers to the phone itself, not the development computer.
+
+## HTTP and WebSocket API
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/health` | API health check. |
+| `GET /api/matches` | The three shared series matches. |
+| `GET /api/matches/:id` | Match metadata and current score. |
+| `GET /api/matches/:id/balls?since=<seq>` | Persisted balls after a sequence number. |
+| `WS /ws?matchId=<id>&since=<seq>` | Replay missed balls, then stream live events. |
+| `POST /api/auth/signup`, `POST /api/auth/login` | Fan signup and password login. |
+| `POST /api/auth/request-otp`, `POST /api/auth/verify-otp` | Email OTP account flows. |
+| `POST /api/matches/:id/predictions` | Submit an authenticated over-runs prediction. |
+| `GET /api/matches/:id/leaderboard` | Match prediction leaderboard. |
+| `GET/POST /api/matches/:id/chat` | Read or send moderated fan chat. |
+| `POST /api/matches/:id/ask` | Ask a question grounded in match data. |
+| `POST /api/matches/:id/ask/voice` | Submit a voice recording or transcript. |
+| `GET /api/push/key` | Get the Web Push public VAPID key. |
+| `POST /api/push/subscribe`, `POST /api/push/unsubscribe` | Register or remove a device push subscription. |
+| `POST /api/matches/:id/simulate` | Admin-only single-ball simulator action. |
+
+Ball events include a monotonically increasing `seq` within each match. The client reconnects with its last sequence; the server sends missed events in order before resuming the live stream.
 
 ## Tests
 
-```bash
+```powershell
 cd server
 npm test
 ```
 
-Contract tests cover health, auth/roles, admin simulate, sequenced balls/replay, 50-client WebSocket fan-out under 1s, reconnect replay ordering, prediction locking and scoring, chat rate limit and moderation, and grounded AI answers/refusal.
-
-## Walkthrough notes
-
-**How a reconnecting fan gets missed balls:** every ball is persisted with a unique monotonically increasing `(matchId, seq)`. On WebSocket connect, the server queries `WHERE matchId = ? AND seq > since ORDER BY seq ASC`, sends those balls first, buffers any live balls that arrive during the replay query, flushes them deduplicated by `seq`, and then streams live. The client tracks `lastSeq` and dedupes/in-order applies messages.
-
-**How AI is stopped from inventing stats:** commentary is generated from a structured ball-facts JSON with a number guardrail (any generated number not present in the facts triggers a deterministic fallback) and runs asynchronously so it never blocks the live feed. "Ask the Match" routes intents to deterministic aggregations over stored balls, and the LLM fallback receives only a computed-facts JSON plus an explicit refusal instruction and number guardrail.
-
-**What breaks first at 100,000 fans:** single-node WebSocket connection limits, broadcast CPU/memory, and DB write/read contention. Mitigations: horizontal WS hubs with Redis pub/sub (`REDIS_URL`), backpressure/batching, connection load balancing, read replicas/caching for scoreboard and leaderboard, and async queues for AI commentary and moderation.
+The suite includes simulator and Ask AI unit tests plus API contract tests for authentication, match feeds, WebSocket replay, predictions, chat, and grounded answers. Contract tests call `TEST_BASE` (default `http://localhost:4000`), use the `demo` match, and exercise admin simulation. Run them only against an isolated test database and server; do not point them at production data. Configure the test server's admin credentials and set `ALLOW_DEV_OTP=true` only for that isolated test run.

@@ -35,3 +35,16 @@ export function runRate(runs: number, legalBalls: number): number {
   if (legalBalls === 0) return 0;
   return +(runs / (legalBalls / 6)).toFixed(2);
 }
+
+export function isInningsComplete(match: {
+  currentInnings: number;
+  target: number | null;
+  runs: number;
+  wickets: number;
+  ballsLegal: number;
+  oversLimit: number;
+}): boolean {
+  return match.ballsLegal >= match.oversLimit * 6 ||
+    match.wickets >= 10 ||
+    (match.currentInnings === 2 && match.target !== null && match.runs >= match.target);
+}

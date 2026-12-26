@@ -3,7 +3,7 @@ import type { Server } from "http";
 import { URL } from "url";
 import { Redis } from "ioredis";
 import { env } from "./env.js";
-import { prisma } from "./db.js";
+import { store } from "./db.js";
 
 type Client = { ws: WebSocket; matchId: string; alive: boolean; replaying: boolean; buffer: string[] };
 
@@ -70,19 +70,16 @@ export function setupWebSocket(server: Server) {
 
     // Send missed balls in order before live ones
     try {
-      const where: any = { matchId };
-      if (!Number.isNaN(since)) where.seq = { gt: since };
-      const missed = await prisma.ball.findMany({
-        where,
-        orderBy: { seq: "asc" },
-      });
+      const missed = await store.balls.find(
+        !Number.isNaN(since) ? { matchId, seq: { $gt: since } } : { matchId },
+      );
       for (const ball of missed) {
         if (ws.readyState !== WebSocket.OPEN) break;
         ws.send(JSON.stringify(ballToMessage(ball)));
       }
       // Send a snapshot/meta message so client knows replay is done (optional, harmless)
       if (ws.readyState === WebSocket.OPEN) {
-        const match = await prisma.match.findUnique({ where: { id: matchId } });
+        const match = await store.matches.findById(matchId);
         if (match) {
           ws.send(JSON.stringify({
             type: "snapshot",
@@ -144,6 +141,7 @@ export function ballToMessage(ball: any) {
     nonStriker: ball.nonStriker ?? null,
     runsTotal: ball.runsTotal,
     wicketsTotal: ball.wicketsTotal,
+    ballsLegal: ball.ballsLegal,
     overLabel: ball.overLabel,
     commentary: ball.commentary ?? null,
     timestamp: ball.createdAt instanceof Date ? ball.createdAt.toISOString() : ball.createdAt,

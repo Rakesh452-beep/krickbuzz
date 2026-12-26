@@ -1,30 +1,58 @@
-import { prisma } from "./db.js";
+import { store, isDuplicateKey } from "./db.js";
 import { broadcastBall, broadcastMatchEvent } from "./ws.js";
-import { generateCommentary, generateInningsSummary } from "./ai.js";
-import { bucketForRuns, bucketToEnum, enumToBucket, pointsForPrediction, overLabel } from "./utils.js";
+import { generateInningsSummary } from "./ai.js";
+import { commentaryFor, prewarmCommentary } from "./llm.js";
+import { sendWicketPush } from "./push.js";
+import { bucketForRuns, enumToBucket, isInningsComplete, pointsForPrediction, overLabel } from "./utils.js";
 
-const MATCH_ID = "demo";
-const TEAM_A = "Mumbai Mavericks";
-const TEAM_B = "Delhi Dynamos";
+export const MATCH_IDS = ["demo", "demo-2", "demo-3"] as const;
 
-const BATSMEN = ["Rohit Blaze", "Vikram Storm", "Arjun Titan", "Sahil Rocket", "Karan Steel", "Dev Guardian", "Ishan Flash", "Ravi Spinner", "Amit Pace", "Neel Swing", "Yash Yorker"];
-const BOWLERS = ["Zahir Quick", "Imran Breaker", "Farhan Swing", "Kabir Spin", "Naveen Cutter", "Rahul Thunder"];
+const IPL_TEAMS = [
+  { name: "Mumbai Indians", venue: "Wankhede Stadium, Mumbai" },
+  { name: "Royal Challengers Bengaluru", venue: "M. Chinnaswamy Stadium, Bengaluru" },
+  { name: "Chennai Super Kings", venue: "M. A. Chidambaram Stadium, Chennai" },
+  { name: "Sunrisers Hyderabad", venue: "Rajiv Gandhi Stadium, Hyderabad" },
+  { name: "Kolkata Knight Riders", venue: "Eden Gardens, Kolkata" },
+  { name: "Delhi Capitals", venue: "Arun Jaitley Stadium, Delhi" },
+  { name: "Punjab Kings", venue: "PCA Stadium, Mohali" },
+  { name: "Rajasthan Royals", venue: "Sawai Mansingh Stadium, Jaipur" },
+  { name: "Gujarat Titans", venue: "Narendra Modi Stadium, Ahmedabad" },
+  { name: "Lucknow Super Giants", venue: "Ekana Cricket Stadium, Lucknow" },
+];
 
-type SimState = {
-  running: boolean;
-  timer: NodeJS.Timeout | null;
-};
+const BATSMEN = [
+  "Arjun Mehta", "Rohan Iyer", "Vikram Patel", "Karan Nair",
+  "Siddharth Rao", "Manish Verma", "Dev Sharma", "Aarav Singh",
+  "Nikhil Das", "Pranav Kulkarni", "Rahul Sen", "Aditya Joshi",
+];
+const BOWLERS = [
+  "Harsh Kumar", "Amit Desai", "Ravi Chauhan", "Sunil Reddy",
+  "Deepak Yadav", "Varun Malhotra", "Kunal Pandey", "Mohit Arora",
+  "Sandeep Mishra", "Tarun Gill",
+];
 
-const state: SimState = { running: false, timer: null };
+type SimState = { running: boolean; timer: NodeJS.Timeout | null; activeIndex: number };
+const state: SimState = { running: false, timer: null, activeIndex: 0 };
+
+const queues = new Map<string, Promise<any>>();
+function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  queues.set(key, next);
+  next.then(
+    () => { if (queues.get(key) === next) queues.delete(key); },
+    () => { if (queues.get(key) === next) queues.delete(key); },
+  );
+  return next;
+}
 
 function pick<T>(arr: T[]): T { return arr[Math.floor(Math.random() * arr.length)]; }
 
 function randomDelivery() {
-  // Weighted outcomes
   const roll = Math.random();
-  if (roll < 0.04) return { wicket: true, runsOffBat: 0, extras: 0, extraType: null as string | null, isLegal: true, wicketType: pick(["bowled","caught","lbw"]) };
+  if (roll < 0.04) return { wicket: true, runsOffBat: 0, extras: 0, extraType: null as string | null, isLegal: true, wicketType: pick(["bowled", "caught", "lbw"]) };
   if (roll < 0.08) return { wicket: false, runsOffBat: 0, extras: 1, extraType: "wide", isLegal: false, wicketType: null };
-  if (roll < 0.10) return { wicket: false, runsOffBat: pick([0,1,2,4,6]), extras: 1, extraType: "noball", isLegal: false, wicketType: null };
+  if (roll < 0.10) return { wicket: false, runsOffBat: pick([0, 1, 2, 4, 6]), extras: 1, extraType: "noball", isLegal: false, wicketType: null };
   if (roll < 0.40) return { wicket: false, runsOffBat: 0, extras: 0, extraType: null, isLegal: true, wicketType: null };
   if (roll < 0.62) return { wicket: false, runsOffBat: 1, extras: 0, extraType: null, isLegal: true, wicketType: null };
   if (roll < 0.75) return { wicket: false, runsOffBat: 2, extras: 0, extraType: null, isLegal: true, wicketType: null };
@@ -33,128 +61,221 @@ function randomDelivery() {
   return { wicket: false, runsOffBat: 6, extras: 0, extraType: null, isLegal: true, wicketType: null };
 }
 
-export async function ensureDemoMatch() {
-  const existing = await prisma.match.findUnique({ where: { id: MATCH_ID } });
-  if (existing) return existing;
-  return prisma.match.create({
-    data: {
-      id: MATCH_ID,
-      title: `${TEAM_A} vs ${TEAM_B}`,
-      teamA: TEAM_A,
-      teamB: TEAM_B,
-      venue: "Krikbuzz Arena, Mumbai",
-      status: "live",
-      format: "T20",
-      currentInnings: 1,
-      battingTeam: TEAM_A,
-      bowlingTeam: TEAM_B,
-      runs: 0,
-      wickets: 0,
-      ballsLegal: 0,
-      oversLimit: 20,
-      striker: BATSMEN[0],
-      nonStriker: BATSMEN[1],
-      bowler: BOWLERS[0],
-    },
+function pickTeams() {
+  const a = IPL_TEAMS[Math.floor(Math.random() * IPL_TEAMS.length)];
+  let b = IPL_TEAMS[Math.floor(Math.random() * IPL_TEAMS.length)];
+  while (b.name === a.name) b = IPL_TEAMS[Math.floor(Math.random() * IPL_TEAMS.length)];
+  return { a, b };
+}
+
+function doToss(teamA: string, teamB: string) {
+  const tossWinner = Math.random() < 0.5 ? teamA : teamB;
+  const tossDecision: "bat" | "bowl" = Math.random() < 0.6 ? "bat" : "bowl";
+  const battingTeam = tossDecision === "bat" ? tossWinner : (tossWinner === teamA ? teamB : teamA);
+  const bowlingTeam = battingTeam === teamA ? teamB : teamA;
+  return { tossWinner, tossDecision, battingTeam, bowlingTeam };
+}
+
+export function activeMatchId(): string {
+  return MATCH_IDS[state.activeIndex];
+}
+
+// Fresh toss + empty ball log for one match. Called on startup and when a match becomes active.
+export async function resetMatchFromToss(matchId: string, status: "live" | "upcoming" = "live") {
+  await Promise.all([
+    store.balls.deleteByMatch(matchId),
+    store.predictions.deleteByMatch(matchId),
+    store.chat.deleteByMatch(matchId),
+  ]);
+  const { a, b } = pickTeams();
+  const toss = doToss(a.name, b.name);
+  const fields = {
+    title: `${a.name} vs ${b.name}`,
+    teamA: a.name,
+    teamB: b.name,
+    venue: a.venue,
+    status,
+    format: "T20",
+    currentInnings: 1,
+    battingTeam: toss.battingTeam,
+    bowlingTeam: toss.bowlingTeam,
+    runs: 0,
+    wickets: 0,
+    ballsLegal: 0,
+    oversLimit: 20,
+    target: null,
+    tossWinner: toss.tossWinner,
+    tossDecision: toss.tossDecision,
+    striker: BATSMEN[0],
+    nonStriker: BATSMEN[1],
+    bowler: BOWLERS[0],
+  };
+  const existing = await store.matches.findById(matchId);
+  const match = existing
+    ? await store.matches.updateById(matchId, fields)
+    : await store.matches.create({ _id: matchId, ...fields });
+  broadcastMatchEvent(matchId, {
+    type: "match_reset",
+    matchId,
+    ...fields,
+    innings: 1,
   });
+  return match;
+}
+
+export async function ensureDemoMatch(matchId: string = MATCH_IDS[0], status: "live" | "upcoming" = "live") {
+  const existing = await store.matches.findById(matchId);
+  if (existing) return existing;
+  return resetMatchFromToss(matchId, status);
 }
 
 async function getNextSeq(matchId: string): Promise<number> {
-  const last = await prisma.ball.findFirst({ where: { matchId }, orderBy: { seq: "desc" }, select: { seq: true } });
-  return (last?.seq ?? 0) + 1;
+  return (await store.balls.latestSeq(matchId)) + 1;
 }
 
 async function scoreOverPredictions(matchId: string, innings: number, over: number) {
-  // compute actual runs in that over from balls
-  const balls = await prisma.ball.findMany({ where: { matchId, innings, over }, orderBy: { seq: "asc" } });
+  const balls = await store.balls.find({ matchId, innings, over });
   if (balls.length === 0) return;
-  // Only score when over is complete (6 legal balls) or innings ended mid-over; but we call at over completion.
   const legalCount = balls.filter(b => b.isLegal).length;
   const actualRuns = balls.reduce((sum, b) => sum + b.runsOffBat + b.extras, 0);
   const actualBucket = bucketForRuns(actualRuns);
-
-  const preds = await prisma.prediction.findMany({ where: { matchId, innings, over, points: null } });
+  const preds = await store.predictions.find({ matchId, innings, over, points: null });
   for (const p of preds) {
-    const predictedBucket = enumToBucket(p.bucket);
+    const predictedBucket = enumToBucket(p.bucket as any);
     const pts = pointsForPrediction(predictedBucket, actualBucket);
-    await prisma.prediction.update({ where: { id: p.id }, data: { runsActual: actualRuns, points: pts } });
+    await store.predictions.updateResult(p._id, actualRuns, pts);
   }
   if (preds.length > 0) {
     broadcastMatchEvent(matchId, { type: "predictions_scored", matchId, innings, over, actualRuns, actualBucket, legalBalls: legalCount });
   }
 }
 
-async function resetInnings(match: any) {
-  // Swap teams and reset innings; keep match live and looping forever.
-  const nextInnings = match.currentInnings >= 2 ? 1 : match.currentInnings + 1;
-  const battingTeam = match.battingTeam === match.teamA ? match.teamB : match.teamA;
-  const bowlingTeam = match.battingTeam === match.teamA ? match.teamA : match.teamB;
-  // AI innings summary (G2) — generated async from stored balls, never blocking play
+async function startSecondInnings(match: any) {
+  const target = match.runs + 1;
+  const battingTeam = match.bowlingTeam;
+  const bowlingTeam = match.battingTeam;
   (async () => {
     try {
-      const summary = await generateInningsSummary(match.id, match.currentInnings, match.battingTeam);
-      broadcastMatchEvent(match.id, { type: "innings_summary", matchId: match.id, innings: match.currentInnings, ...summary });
+      const summary = await generateInningsSummary(match._id, match.currentInnings, match.battingTeam);
+      broadcastMatchEvent(match._id, { type: "innings_summary", matchId: match._id, innings: match.currentInnings, ...summary });
     } catch (e) { console.error("innings summary error", e); }
   })();
 
-  await prisma.match.update({
-    where: { id: match.id },
-    data: {
-      currentInnings: nextInnings,
-      battingTeam,
-      bowlingTeam,
-      runs: 0,
-      wickets: 0,
-      ballsLegal: 0,
-      striker: BATSMEN[0],
-      nonStriker: BATSMEN[1],
-      bowler: BOWLERS[0],
-      status: "live",
-    },
+  await store.matches.updateById(match._id, {
+    currentInnings: 2,
+    battingTeam,
+    bowlingTeam,
+    runs: 0,
+    wickets: 0,
+    ballsLegal: 0,
+    target,
+    striker: BATSMEN[0],
+    nonStriker: BATSMEN[1],
+    bowler: BOWLERS[0],
+    status: "live",
   });
-  broadcastMatchEvent(match.id, { type: "innings_reset", matchId: match.id, innings: nextInnings, battingTeam, bowlingTeam });
+  broadcastMatchEvent(match._id, { type: "innings_break", matchId: match._id, innings: 2, battingTeam, bowlingTeam, target });
 }
 
-export async function simulateOneBall(matchId: string = MATCH_ID) {
-  const match = await ensureDemoMatch();
-  const fresh = await prisma.match.findUnique({ where: { id: matchId } });
-  if (!fresh) return null;
+// Complete current match, then move to the next match in MATCH_IDS (fresh from toss).
+async function advanceSeries(match: any) {
+  const current = await store.matches.findById(match._id);
+  if (!current || current.status === "completed") return;
 
-  // If innings complete, score any pending predictions for current over and reset.
-  const inningsOver = fresh.wickets >= 10 || fresh.ballsLegal >= fresh.oversLimit * 6;
-  if (inningsOver) {
-    const currentOver = Math.floor((fresh.ballsLegal >= fresh.oversLimit * 6 ? fresh.ballsLegal - 1 : fresh.ballsLegal) / 6);
-    await scoreOverPredictions(matchId, fresh.currentInnings, currentOver);
-    await resetInnings(fresh);
-    return simulateOneBall(matchId);
+  (async () => {
+    try {
+      const summary = await generateInningsSummary(match._id, match.currentInnings, match.battingTeam);
+      broadcastMatchEvent(match._id, { type: "innings_summary", matchId: match._id, innings: match.currentInnings, ...summary });
+    } catch (e) { console.error("innings summary error", e); }
+  })();
+
+  await store.matches.updateById(match._id, { status: "completed" });
+  const nextIndex = (state.activeIndex + 1) % MATCH_IDS.length;
+  const nextId = MATCH_IDS[nextIndex];
+  broadcastMatchEvent(match._id, { type: "match_completed", matchId: match._id, nextMatchId: nextId });
+
+  state.activeIndex = nextIndex;
+  const fresh = await resetMatchFromToss(nextId, "live");
+  broadcastMatchEvent(nextId, {
+    type: "match_started",
+    matchId: nextId,
+    previousMatchId: match._id,
+    title: fresh?.title,
+    tossWinner: fresh?.tossWinner,
+    tossDecision: fresh?.tossDecision,
+    battingTeam: fresh?.battingTeam,
+  });
+  console.log(`[sim] ${match._id} completed; now live: ${nextId} (fresh toss)`);
+  // Warm AI commentary in the background for stored balls of the new match.
+  const balls = await store.balls.find({ matchId: nextId });
+  if (balls.length) prewarmCommentary(balls).catch(() => {});
+}
+
+export async function simulateOneBall(matchId: string = MATCH_IDS[0]) {
+  return enqueue(matchId, async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await simulateOneBallUnlocked(matchId);
+      } catch (e) {
+        if (!isDuplicateKey(e) || attempt === 2) throw e;
+      }
+    }
+    return null;
+  });
+}
+
+async function simulateOneBallUnlocked(matchId: string = MATCH_IDS[0]) {
+  await ensureDemoMatch(matchId, "live");
+  let fresh = await store.matches.findById(matchId);
+  if (!fresh || fresh.status !== "live") return null;
+
+  const inningsBalls = await store.balls.find({ matchId, innings: fresh.currentInnings });
+  const calcRuns = inningsBalls.reduce((s, b) => s + b.runsOffBat + b.extras, 0);
+  const calcWickets = inningsBalls.reduce((s, b) => s + (b.wicket ? 1 : 0), 0);
+  const calcLegal = inningsBalls.filter(b => b.isLegal).length;
+  if (fresh.runs !== calcRuns || fresh.wickets !== calcWickets || fresh.ballsLegal !== calcLegal) {
+    const repaired = await store.matches.updateById(matchId, {
+      runs: calcRuns,
+      wickets: calcWickets,
+      ballsLegal: calcLegal,
+    });
+    if (repaired) fresh = repaired;
+  }
+
+  if (isInningsComplete(fresh)) {
+    const currentOver = Math.floor((Math.max(1, fresh.ballsLegal) - 1) / 6);
+    await scoreOverPredictions(matchId, fresh.currentInnings, Math.max(0, currentOver));
+
+    if (fresh.currentInnings === 1) {
+      await startSecondInnings(fresh);
+    } else {
+      await advanceSeries(fresh);
+    }
+    return null;
   }
 
   const seq = await getNextSeq(matchId);
   const innings = fresh.currentInnings;
-  const over = Math.floor(fresh.ballsLegal / 6); // 0-based current over
-  const ballInOver = (fresh.ballsLegal % 6) + 1; // 1-based legal ball slot
+  const over = Math.floor(fresh.ballsLegal / 6); // 0-based over
+  const ballInOver = (fresh.ballsLegal % 6) + 1; // 1-based
 
-  // Determine bowler/striker (rotate bowler per over)
   const bowler = BOWLERS[over % BOWLERS.length];
-  const strikerIndex = (fresh.runs + fresh.ballsLegal) % (BATSMEN.length - 1); // simple rotation
+  const strikerIndex = (fresh.ballsLegal + fresh.wickets) % BATSMEN.length;
   const striker = fresh.striker || BATSMEN[strikerIndex];
   const nonStriker = fresh.nonStriker || BATSMEN[(strikerIndex + 1) % BATSMEN.length];
 
-  // Mark over as "started" conceptually: predictions for this (innings, over) are now locked by time.
-  // We broadcast an over_start event on the first ball of the over.
   if (ballInOver === 1) {
     broadcastMatchEvent(matchId, { type: "over_start", matchId, innings, over });
   }
 
   const outcome = randomDelivery();
   let runsOffBat = outcome.runsOffBat;
-  let extras = outcome.extras;
-  let extraType = outcome.extraType;
+  const extras = outcome.extras;
+  const extraType = outcome.extraType;
   let wicket = outcome.wicket;
   let wicketType = outcome.wicketType;
-  let isLegal = outcome.isLegal;
+  const isLegal = outcome.isLegal;
 
-  // If 10th wicket falls, ensure we don't go below weird state
   let newWickets = fresh.wickets + (wicket ? 1 : 0);
   if (newWickets > 10) { newWickets = 10; wicket = false; wicketType = null; }
 
@@ -166,7 +287,6 @@ export async function simulateOneBall(matchId: string = MATCH_ID) {
   let newStriker = striker;
   let newNonStriker = nonStriker;
   if (wicket) {
-    // new batsman comes in
     const nextIndex = Math.min(newWickets + 1, BATSMEN.length - 1);
     newStriker = BATSMEN[nextIndex];
   } else {
@@ -175,7 +295,6 @@ export async function simulateOneBall(matchId: string = MATCH_ID) {
       [newStriker, newNonStriker] = [nonStriker, striker];
     }
   }
-  // end of over swap
   if (isLegal && newBallsLegal % 6 === 0) {
     [newStriker, newNonStriker] = [newNonStriker, newStriker];
   }
@@ -198,43 +317,63 @@ export async function simulateOneBall(matchId: string = MATCH_ID) {
     nonStriker: newNonStriker,
     runsTotal: newRuns,
     wicketsTotal: newWickets,
+    ballsLegal: newBallsLegal,
     overLabel: overLbl,
     commentary: null as string | null,
   };
+  // Instant grounded line from the llm.mjs layer (template or cached AI line).
+  ballData.commentary = commentaryFor(ballData).text;
 
-  const saved = await prisma.ball.create({ data: ballData });
+  const saved = await store.balls.create(ballData);
 
-  await prisma.match.update({
-    where: { id: matchId },
-    data: {
-      runs: newRuns,
-      wickets: newWickets,
-      ballsLegal: newBallsLegal,
-      striker: newStriker,
-      nonStriker: newNonStriker,
-      bowler,
-      currentInnings: innings,
-    },
+  await store.matches.updateById(matchId, {
+    runs: newRuns,
+    wickets: newWickets,
+    ballsLegal: newBallsLegal,
+    striker: newStriker,
+    nonStriker: newNonStriker,
+    bowler,
+    currentInnings: innings,
   });
 
-  // Broadcast immediately (never block on commentary)
   broadcastBall(matchId, saved);
 
-  // Score predictions when an over completes (6 legal balls)
-  if (isLegal && newBallsLegal % 6 === 0) {
-    // over `over` just completed
+  // Push notification for wickets (non-blocking).
+  if (saved.wicket) {
+    sendWicketPush({
+      title: "WICKET!",
+      matchId,
+      matchTitle: fresh.title,
+      batsman: saved.batsman,
+      wicketType: saved.wicketType,
+      score: `${newRuns}/${newWickets}`,
+      overLabel: overLbl,
+      seq: saved.seq,
+    }).catch((e) => console.warn("[push] wicket alert error", e));
+  }
+
+  const updatedMatch = { ...fresh, runs: newRuns, wickets: newWickets, ballsLegal: newBallsLegal };
+  if (isInningsComplete(updatedMatch)) {
+    const currentOver = Math.floor((Math.max(1, newBallsLegal) - 1) / 6);
+    await scoreOverPredictions(matchId, innings, Math.max(0, currentOver));
+    if (innings === 1) {
+      await startSecondInnings(updatedMatch);
+    } else {
+      await advanceSeries(updatedMatch);
+    }
+  } else if (isLegal && newBallsLegal % 6 === 0) {
     scoreOverPredictions(matchId, innings, over).catch((e) => console.error("scoreOverPredictions error", e));
   }
 
-  // Generate commentary async (never blocking live feed)
+  // Upgrade cached commentary asynchronously when an LLM key is configured.
   (async () => {
     try {
-      const commentary = await generateCommentary({
-        innings, over, ballInOver: saved.ballInOver, isLegal, runsOffBat, extras, extraType, wicket, wicketType,
-        batsman: striker, bowler, runsTotal: newRuns, wicketsTotal: newWickets, overLabel: overLbl,
-      });
-      await prisma.ball.update({ where: { id: saved.id }, data: { commentary } });
-      broadcastMatchEvent(matchId, { type: "commentary", matchId, seq: saved.seq, commentary });
+      await prewarmCommentary([saved]);
+      const upgraded = commentaryFor(saved);
+      if (upgraded.source === "ai") {
+        await store.balls.updateCommentary(saved._id, upgraded.text);
+        broadcastMatchEvent(matchId, { type: "commentary", matchId, seq: saved.seq, commentary: upgraded.text });
+      }
     } catch (e) {
       console.error("commentary error", e);
     }
@@ -243,22 +382,51 @@ export async function simulateOneBall(matchId: string = MATCH_ID) {
   return saved;
 }
 
-export function startSimulator(matchId: string = MATCH_ID, intervalMs = 3000) {
+export async function startSimulator(intervalMs = 3000) {
   if (state.running) return;
+  for (const id of MATCH_IDS) await ensureDemoMatch(id, "upcoming");
+  const matches = await Promise.all(MATCH_IDS.map((id) => store.matches.findById(id)));
+  let activeIndex = matches.findIndex((match) => match?.status === "live");
+  if (activeIndex < 0) {
+    activeIndex = matches.findIndex((match) => match?.status === "upcoming");
+    if (activeIndex < 0) activeIndex = 0;
+    if (matches[activeIndex]?.status === "completed") {
+      await resetMatchFromToss(MATCH_IDS[activeIndex], "live");
+    } else {
+      await store.matches.updateById(MATCH_IDS[activeIndex], { status: "live" });
+    }
+  }
+  for (let i = 0; i < MATCH_IDS.length; i++) {
+    if (i !== activeIndex && matches[i]?.status === "live") {
+      await store.matches.updateById(MATCH_IDS[i], { status: "upcoming" });
+    }
+  }
+  state.activeIndex = activeIndex;
   state.running = true;
-  // tick immediately? no, wait interval; but ensure first ball comes soon
+  const liveId = MATCH_IDS[activeIndex];
+  const activeMatch = await store.matches.findById(liveId);
+  broadcastMatchEvent(liveId, {
+    type: "match_started",
+    matchId: liveId,
+    previousMatchId: null,
+    title: activeMatch?.title,
+    tossWinner: activeMatch?.tossWinner,
+    tossDecision: activeMatch?.tossDecision,
+    battingTeam: activeMatch?.battingTeam,
+  });
+  console.log(`[sim] resuming shared series; live ${liveId} every ${intervalMs}ms`);
+
   const tick = async () => {
     if (!state.running) return;
+    const id = activeMatchId();
     try {
-      await simulateOneBall(matchId);
+      await simulateOneBall(id);
     } catch (e) {
-      console.error("simulate tick error", e);
+      console.error(`simulate tick error (${id})`, e);
     }
   };
-  // first ball after 1s so server boots fast
   setTimeout(tick, 1000);
   state.timer = setInterval(tick, intervalMs);
-  console.log(`[sim] started for ${matchId} every ${intervalMs}ms`);
 }
 
 export function stopSimulator() {

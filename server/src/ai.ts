@@ -1,5 +1,5 @@
 import { env } from "./env.js";
-import { prisma } from "./db.js";
+import { store } from "./db.js";
 import { runRate, overLabel } from "./utils.js";
 
 type BallLike = {
@@ -128,7 +128,7 @@ export async function moderateChat(text: string): Promise<{ allowed: boolean; re
 
 // --- Innings summary (3 grounded highlights) ---
 export async function generateInningsSummary(matchId: string, innings: number, battingTeam: string): Promise<{ title: string; highlights: string[] }> {
-  const balls = await prisma.ball.findMany({ where: { matchId, innings }, orderBy: { seq: "asc" } });
+  const balls = await store.balls.find({ matchId, innings });
   const totalRuns = balls.reduce((s, b) => s + b.runsOffBat + b.extras, 0);
   const wickets = balls.filter(b => b.wicket).length;
   const sixes = balls.filter(b => b.runsOffBat === 6).length;
@@ -170,10 +170,10 @@ export async function generateInningsSummary(matchId: string, innings: number, b
 
 // --- Ask the match (grounded) ---
 export async function answerMatchQuestion(matchId: string, question: string): Promise<string> {
-  const match = await prisma.match.findUnique({ where: { id: matchId } });
+  const match = await store.matches.findById(matchId);
   if (!match) return "I can't answer that because the match was not found.";
 
-  const balls = await prisma.ball.findMany({ where: { matchId }, orderBy: { seq: "asc" } });
+  const balls = await store.balls.find({ matchId });
   if (balls.length === 0) {
     return "No ball data is available for this match yet, so I can't answer from match data.";
   }
@@ -252,7 +252,7 @@ export async function answerMatchQuestion(matchId: string, question: string): Pr
 
   // Fallback: try to answer using LLM but ONLY with grounded facts, and refuse if not in facts.
   const facts = {
-    match: { id: match.id, title: match.title, teamA: match.teamA, teamB: match.teamB, venue: match.venue, status: match.status, innings: match.currentInnings, battingTeam: match.battingTeam, bowlingTeam: match.bowlingTeam },
+    match: { id: match._id, title: match.title, teamA: match.teamA, teamB: match.teamB, venue: match.venue, status: match.status, innings: match.currentInnings, battingTeam: match.battingTeam, bowlingTeam: match.bowlingTeam },
     score: { runs: totalRuns, wickets, overs: ov, legalBalls, runRate: rr },
     topScorer: { name: topScorer, runs: topRuns },
     topWicketTaker: { name: topBowler, wickets: topWk },

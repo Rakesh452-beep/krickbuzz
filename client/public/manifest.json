@@ -1,12 +1,16 @@
 {
   "name": "Krikbuzz Live",
   "short_name": "Krikbuzz",
-  "description": "Live cricket match centre with ball-by-ball AI commentary",
-  "start_url": "/",
+  "description": "Live cricket match centre with ball-by-ball AI commentary, offline scorecard and wicket alerts",
+  "start_url": "/match-centre",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#F8F9FF",
+  "theme_color": "#93000B",
   "icons": [
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Live match", "url": "/match-centre" },
+    { "name": "Sign in", "url": "/login" }
   ]
 }
